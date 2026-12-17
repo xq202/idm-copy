@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>IDM Copy Integration</title>
+  <style>
+    body {
+      font-family: "Segoe UI", Tahoma, sans-serif;
+      margin: 0;
+      padding: 12px;
+      width: 310px;
+      background: #f5f7fa;
+      color: #1f2937;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .header img { width: 24px; height: 24px; }
+    .title { font-size: 13px; font-weight: 700; }
+    .status {
+      padding: 6px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      margin-bottom: 10px;
+      border: 1px solid #d1d5db;
+      background: #ffffff;
+    }
+    .status.ok { border-color: #34d399; background: #ecfdf5; color: #065f46; }
+    .status.err { border-color: #f87171; background: #fef2f2; color: #991b1b; }
+    .section-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: #475569;
+      text-transform: uppercase;
+      margin: 8px 0 4px;
+    }
+    .media-list {
+      max-height: 170px;
+      overflow-y: auto;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      background: #ffffff;
+      margin-bottom: 8px;
+    }
+    .media-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px;
+      border-bottom: 1px solid #f1f5f9;
+      font-size: 11px;
+    }
+    .media-item:last-child { border-bottom: none; }
+    .media-name {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .dl-mini {
+      padding: 2px 7px;
+      border: 1px solid #1d6fd8;
+      background: #2563eb;
+      color: #fff;
+      border-radius: 3px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .dl-mini:hover { background: #1d4ed8; }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 12px;
+    }
+    input[type="number"] {
+      width: 68px;
+      padding: 3px 5px;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+    }
+    input[type="text"] {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 4px 6px;
+      border: 1px solid #cbd5e1;
+      border-radius: 3px;
+      font-size: 11px;
+      margin-bottom: 8px;
+    }
+    .btn-full {
+      width: 100%;
+      padding: 6px 10px;
+      border: 1px solid #1d6fd8;
+      background: #2563eb;
+      color: #fff;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 6px;
+    }
+    .btn-full:hover { background: #1d4ed8; }
+    .btn-secondary {
+      background: #ffffff;
+      color: #1d4ed8;
+      border-color: #93c5fd;
+    }
+    .btn-secondary:hover { background: #eff6ff; }
+    .hint {
+      font-size: 11px;
+      color: #64748b;
+      margin-top: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <img src="icon48.png" alt="IDM" />
+    <div class="title">IDM Copy Integration</div>
+  </div>
+  <div id="statusBox" class="status">Checking IDM bridge...</div>
+
+  <div class="section-title">Captured Media on This Tab</div>
+  <div id="mediaList" class="media-list">
+    <div class="media-item"><span class="media-name" style="color:#64748b">No streams sniffed yet.</span></div>
+  </div>
+  <button id="scanVideoBtn" class="btn-full">Detect Video Qualities (YouTube / Page)</button>
+  <button id="sendPageBtn" class="btn-full btn-secondary">Send Tab URL to IDM</button>
+
+  <div class="section-title">Capture Settings</div>
+  <div class="row">
+    <label for="autoIntercept">Auto-capture browser downloads</label>
+    <input id="autoIntercept" type="checkbox" />
+  </div>
+  <div class="row">
+    <label for="showVideoPanel">Show "Download this video" panel</label>
+    <input id="showVideoPanel" type="checkbox" />
+  </div>
+  <div class="row">
+    <label for="filterByExt">Only capture listed extensions</label>
+    <input id="filterByExt" type="checkbox" />
+  </div>
+  <input id="extensionsInput" type="text" placeholder="zip rar 7z exe pdf mp4 mkv mp3..." />
+  <div class="row">
+    <label for="portInput">Bridge port</label>
+    <input id="portInput" type="number" min="1024" max="65535" />
+  </div>
+  <div class="hint">Tip: Hold <b>Alt</b> while clicking a link to bypass IDM.</div>
+  <script src="popup.js"></script>
+</body>
+</html>

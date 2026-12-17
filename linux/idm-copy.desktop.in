@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Internet Download Manager
+GenericName=Download Manager
+Comment=Multi-threaded Download Manager & Video Downloader
+Exec=@EXEC_PATH@ %U
+Icon=@ICON_PATH@
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=download;manager;idm;video;hls;
+StartupWMClass=idm-copy
+StartupNotify=true
