@@ -68,19 +68,6 @@
     }
   }
 
-  // Hold Alt while clicking any link to let browser download instead of IDM
-  if (!isTest && typeof window !== "undefined" && window.addEventListener) {
-    window.addEventListener(
-      "mousedown",
-      (e) => {
-        if (e && e.altKey) {
-          safeSendMessage({ type: "ALT_BYPASS" });
-        }
-      },
-      true
-    );
-  }
-
   function ensureWidget() {
     if (hostEl || typeof document === "undefined" || !document.documentElement) return;
     hostEl = document.createElement("div");

@@ -37,6 +37,42 @@ def _get_qapp() -> QApplication:
     return app  # type: ignore[return-value]
 
 
+def test_options_autostart_reports_failure_and_persists_success(temp_env, monkeypatch) -> None:
+    from idm.ui import options_dialog
+
+    _get_qapp()
+    _, db, _ = temp_env
+    attempts = []
+    warnings = []
+
+    def configure(enabled):
+        attempts.append(enabled)
+        return (False, "access denied") if len(attempts) == 1 else (True, "")
+
+    monkeypatch.setattr(options_dialog, "configure_idm_autostart", configure)
+    monkeypatch.setattr(options_dialog.QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+
+    dialog = OptionsDialog(db)
+    assert not dialog.chk_autostart.isChecked()
+    dialog.chk_autostart.setChecked(True)
+    dialog._save_and_accept()
+    assert dialog.result() != OptionsDialog.Accepted
+    assert not db.load_settings().start_with_windows
+    assert warnings and "access denied" in warnings[0]
+
+    dialog._save_and_accept()
+    assert dialog.result() == OptionsDialog.Accepted
+    assert db.load_settings().start_with_windows
+
+    reopened = OptionsDialog(db)
+    assert reopened.chk_autostart.isChecked()
+    reopened.chk_autostart.setChecked(False)
+    reopened._save_and_accept()
+    assert reopened.result() == OptionsDialog.Accepted
+    assert not db.load_settings().start_with_windows
+    assert attempts == [True, True, False]
+
+
 def test_main_window_themes_languages_filtering_and_dialogs(http_server, temp_env) -> None:
     app = _get_qapp()
     tmp_path, db, manager = temp_env

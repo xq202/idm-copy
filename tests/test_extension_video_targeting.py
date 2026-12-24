@@ -38,6 +38,8 @@ def test_extension_js_syntax_valid() -> None:
         (EXT_DIR / "page_probe.js").as_posix(),
         (EXT_DIR / "content.js").as_posix(),
         (EXT_DIR / "background.js").as_posix(),
+        (EXT_DIR / "download_links.js").as_posix(),
+        (EXT_DIR / "office_handoff.js").as_posix(),
         (EXT_DIR / "popup.js").as_posix(),
     ]
     js = f"""
@@ -49,7 +51,193 @@ for (const f of files) {{
 console.log("SYNTAX_OK:" + files.length);
 """
     out = _run_deno_eval(js)
-    assert "SYNTAX_OK:4" in out
+    assert "SYNTAX_OK:6" in out
+
+
+def test_office_redirect_respects_settings_and_preserves_query() -> None:
+    files = [(EXT_DIR / name).as_posix() for name in ("download_links.js", "background.js")]
+    js = """
+let config = {};
+let changeListener;
+const updates = [];
+globalThis.chrome = {
+  storage: {
+    local: { get: async (defaults) => ({ ...defaults, ...config }) },
+    onChanged: { addListener: (fn) => { changeListener = fn; } }
+  },
+  runtime: { getURL: (path) => "chrome-extension://testid/" + path },
+  declarativeNetRequest: { updateDynamicRules: async (update) => { updates.push(update); } }
+};
+""" + f"""
+const sources = await Promise.all({json.dumps(files)}.map((path) => Deno.readTextFile(path)));
+new Function("importScripts", sources.join("\\n") + "\\nglobalThis.updateRule = updateOfficeRedirectRule;")(undefined);
+""" + """
+await updateRule();
+const rule = updates.at(-1).addRules[0];
+const office = "https://c2rsetup.officeapps.live.com/c2r/download.aspx?language=vi-vn&platform=x64";
+const regex = new RegExp(rule.condition.regexFilter, "i");
+if (!regex.test(office) || regex.test("https://other.example/c2r/download.aspx")) throw new Error("wrong URLs");
+const redirect = office.replace(regex, rule.action.redirect.regexSubstitution.replace(String.fromCharCode(92) + "1", "$1"));
+if (redirect !== "chrome-extension://testid/office_handoff.html?language=vi-vn&platform=x64") throw new Error(redirect);
+if (rule.condition.requestMethods.join() !== "get" || rule.condition.resourceTypes.join() !== "main_frame") throw new Error("wrong scope");
+config = { filterByExt: true, extensions: "pdf" };
+changeListener({ filterByExt: {} }, "local");
+await updateRule();
+if (updates.at(-1).addRules.length) throw new Error("filter ignored");
+config = { autoIntercept: false };
+await updateRule();
+if (updates.at(-1).addRules.length) throw new Error("disabled setting ignored");
+console.log("OFFICE_RULE_OK");
+"""
+    assert _run_deno_eval(js) == "OFFICE_RULE_OK"
+
+
+def test_office_handoff_retries_after_failure() -> None:
+    source = (EXT_DIR / "office_handoff.js").as_posix()
+    js = """
+const status = {};
+const button = { addEventListener: (_event, handler) => { button.click = handler; } };
+let succeed = false;
+const sent = [];
+globalThis.document = { getElementById: (id) => id === "status" ? status : button };
+globalThis.location = { search: "?language=vi-vn&platform=x64" };
+globalThis.chrome = { runtime: { sendMessage: async (msg) => { sent.push(msg); return { ok: succeed }; } } };
+""" + f"""
+new Function(await Deno.readTextFile({json.dumps(source)}))();
+""" + """
+await new Promise((resolve) => setTimeout(resolve, 0));
+if (button.hidden || sent.length !== 1) throw new Error("failure should offer retry");
+succeed = true;
+await button.click();
+if (!button.hidden || sent.length !== 2 ||
+    sent[1].payload.url !== "https://c2rsetup.officeapps.live.com/c2r/download.aspx?language=vi-vn&platform=x64") {
+  throw new Error("retry or URL failed");
+}
+await button.click();
+if (sent.length !== 2) throw new Error("duplicate handoff");
+console.log("OFFICE_HANDOFF_OK");
+"""
+    assert _run_deno_eval(js) == "OFFICE_HANDOFF_OK"
+
+
+def test_direct_download_click_prevents_browser_action() -> None:
+    source = (EXT_DIR / "download_links.js").as_posix()
+    js = """
+const handlers = {};
+const sent = [];
+const alerts = [];
+let config = {};
+let respond = true;
+let configChanged;
+globalThis.window = {
+  addEventListener: (type, handler) => { handlers[type] = handler; },
+  alert: (message) => alerts.push(message)
+};
+globalThis.location = new URL("https://site.example/downloads");
+globalThis.chrome = {
+  storage: {
+    local: { get: async (defaults) => ({ ...defaults, ...config }) },
+    onChanged: { addListener: (handler) => { configChanged = handler; } }
+  },
+  runtime: { sendMessage: async (msg) => { sent.push(msg); return { ok: respond }; } }
+};
+globalThis.HTMLAnchorElement = class {
+  constructor(href, filename) { this.href = href; this.filename = filename; }
+  hasAttribute() { return true; }
+  getAttribute() { return this.filename; }
+  relList = { contains: () => false };
+};
+function click(url, filename = null, overrides = {}) {
+  const result = { prevented: false, stopped: false };
+  handlers.click({
+    button: 0, cancelable: true,
+    composedPath: () => [{}, new HTMLAnchorElement(url, filename)],
+    preventDefault: () => { result.prevented = true; },
+    stopImmediatePropagation: () => { result.stopped = true; },
+    ...overrides
+  });
+  return result;
+}
+function assert(condition, message) { if (!condition) throw new Error(message); }
+""" + f"""
+new Function(await Deno.readTextFile({json.dumps(source)}))();
+""" + """
+await Promise.resolve();
+const direct = click("https://cdn.example/archive.zip?token=123");
+assert(direct.prevented && direct.stopped && sent.length === 1, "direct download must go only to IDM");
+assert(sent[0].payload.url.endsWith("?token=123"), "preserve signed query string");
+assert(sent[0].payload.referer === "https://site.example/", "cross-origin referer");
+assert(click("https://site.example/generated", "report.pdf").prevented, "explicit download");
+assert(!click("https://site.example/view.pdf").prevented, "preserve inline documents");
+assert(!click("blob:https://site.example/test", "file.zip").prevented, "preserve blob downloads");
+assert(!click("https://cdn.example/archive.zip", null, { altKey: true }).prevented, "Alt bypass");
+const codexInstaller = "https://get.microsoft.com/installer/download/9PLM9XGG6VKS?cid=website_cta_psi";
+assert(click(codexInstaller).prevented, "capture the Codex Windows download before navigation");
+assert(sent.at(-1).payload.url === codexInstaller && sent.at(-1).payload.filename === "",
+  "keep the Microsoft URL intact and let IDM use the server filename");
+assert(!click("https://example.com/installer/download/9PLM9XGG6VKS").prevented,
+  "leave lookalike paths alone");
+const officeInstaller = "https://c2rsetup.officeapps.live.com/c2r/download.aspx?ProductreleaseID=languagepack&language=vi-vn&platform=x64&source=O16LAP&version=O16GA";
+assert(click(officeInstaller).prevented, "capture Office installer before browser download");
+assert(sent.at(-1).payload.url === officeInstaller && sent.at(-1).payload.filename === "",
+  "preserve Office parameters and server filename");
+assert(!click("https://example.com/c2r/download.aspx").prevented, "leave unrelated endpoints alone");
+config = { filterByExt: true, extensions: "pdf" };
+configChanged({ filterByExt: {}, extensions: {} }, "local");
+await Promise.resolve();
+assert(!click("https://cdn.example/archive.zip").prevented, "honor changed extension filter");
+assert(!click(codexInstaller).prevented, "exclude the installer when exe is filtered out");
+assert(!click(officeInstaller).prevented, "honor the extension filter for Office");
+respond = false;
+assert(click("https://site.example/generated", "report.pdf").prevented, "no browser fallback");
+await Promise.resolve();
+assert(alerts.length === 1, "explain failed handoff");
+config = { filterByExt: true, extensions: "exe" };
+configChanged({ extensions: {} }, "local");
+await Promise.resolve();
+respond = true;
+assert(click(codexInstaller).prevented, "capture the installer when exe is selected");
+assert(click(officeInstaller).prevented, "capture Office when exe is selected");
+console.log("DIRECT_OK");
+"""
+    assert _run_deno_eval(js) == "DIRECT_OK"
+
+
+def test_browser_download_is_paused_before_handoff() -> None:
+    files = [(EXT_DIR / name).as_posix() for name in ("download_links.js", "background.js")]
+    js = """
+const calls = [];
+let onCreated;
+let accept = true;
+globalThis.chrome = {
+  storage: { local: { get: async (defaults) => defaults } },
+  downloads: {
+    onCreated: { addListener: (handler) => { onCreated = handler; } },
+    pause: async () => { calls.push("pause"); },
+    resume: async () => { calls.push("resume"); },
+    cancel: async () => { calls.push("cancel"); },
+    erase: async () => { calls.push("erase"); }
+  }
+};
+globalThis.fetch = async (url) => {
+  const route = new URL(url).pathname;
+  calls.push(route);
+  return { ok: route === "/health" || accept, json: async () => ({ ok: true }) };
+};
+""" + f"""
+const sources = await Promise.all({json.dumps(files)}.map((path) => Deno.readTextFile(path)));
+new Function("importScripts", sources.join("\\n"))(undefined);
+""" + """
+const item = { id: 1, url: "https://site.example/dynamic-download" };
+await onCreated(item);
+if (calls.join() !== "pause,/health,/add,cancel,erase") throw new Error(calls.join());
+calls.length = 0;
+accept = false;
+await onCreated(item);
+if (calls.join() !== "pause,/health,/add,resume") throw new Error(calls.join());
+console.log("HANDOFF_OK");
+"""
+    assert _run_deno_eval(js) == "HANDOFF_OK"
 
 
 def test_page_probe_youtube_facebook_and_direct() -> None:

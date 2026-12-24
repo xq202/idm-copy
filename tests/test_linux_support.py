@@ -50,6 +50,7 @@ def test_linux_autostart_creates_and_removes_desktop_entry(tmp_path, monkeypatch
         True,
         '"/opt/idm/.venv/bin/python" -m idm',
         icon_path="/home/user/.local/share/icons/idm-copy.png",
+        working_dir="/opt/IDM Copy",
     )
     assert ok is True and err == ""
 
@@ -60,6 +61,7 @@ def test_linux_autostart_creates_and_removes_desktop_entry(tmp_path, monkeypatch
     txt = raw.decode("utf-8")
     assert "[Desktop Entry]" in txt
     assert 'Exec="/opt/idm/.venv/bin/python" -m idm' in txt
+    assert "Path=/opt/IDM Copy\n" in txt
     assert "Icon=/home/user/.local/share/icons/idm-copy.png" in txt
     assert "X-GNOME-Autostart-enabled=true" in txt
 

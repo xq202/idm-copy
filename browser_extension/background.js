@@ -1,5 +1,6 @@
+if (typeof importScripts === "function") importScripts("download_links.js");
+
 const DEFAULT_PORT = 16888;
-const DEFAULT_EXTS = "zip rar 7z exe msi pdf mp4 mkv avi mov wmv webm mp3 flac m4a iso dmg apk tar gz";
 
 const VIDEO_HOSTS = [
   "youtube.com",
@@ -51,11 +52,72 @@ let lastAltBypassMs = 0;
 
 async function getConfig() {
   return chrome.storage.local.get({
+    ...downloadConfigDefaults,
     port: DEFAULT_PORT,
-    autoIntercept: true,
-    showVideoPanel: true,
-    filterByExt: false,
-    extensions: DEFAULT_EXTS
+    showVideoPanel: true
+  });
+}
+
+const OFFICE_RULE_ID = 1;
+const OFFICE_URL = "https://c2rsetup.officeapps.live.com/c2r/download.aspx";
+let officeRuleUpdate = Promise.resolve();
+const officeBypassTimers = new Map();
+
+async function bypassOfficeRedirect(tabId) {
+  if (!chrome.declarativeNetRequest || !Number.isInteger(tabId) || tabId < 0) return;
+  const id = tabId + 100000;
+  const previous = officeBypassTimers.get(tabId);
+  if (previous) clearTimeout(previous);
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: [id],
+    addRules: [{
+      id,
+      priority: 2,
+      action: { type: "allow" },
+      condition: {
+        urlFilter: "|https://c2rsetup.officeapps.live.com/c2r/download.aspx",
+        resourceTypes: ["main_frame"],
+        tabIds: [tabId]
+      }
+    }]
+  });
+  officeBypassTimers.set(tabId, setTimeout(() => {
+    officeBypassTimers.delete(tabId);
+    chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [id] }).catch(() => {});
+  }, 2500));
+}
+
+function updateOfficeRedirectRule() {
+  if (!chrome.declarativeNetRequest) return Promise.resolve();
+  officeRuleUpdate = officeRuleUpdate.catch(() => {}).then(async () => {
+    const cfg = await getConfig();
+    const enabled = cfg.autoIntercept &&
+      (!cfg.filterByExt || matchesExtensionFilter(OFFICE_URL, "installer.exe", cfg.extensions));
+    const addRules = enabled ? [{
+      id: OFFICE_RULE_ID,
+      priority: 1,
+      action: {
+        type: "redirect",
+        redirect: { regexSubstitution: chrome.runtime.getURL("office_handoff.html") + "\\1" }
+      },
+      condition: {
+        regexFilter: "^https://c2rsetup\\.officeapps\\.live\\.com/c2r/download\\.aspx(\\?.*)?$",
+        isUrlFilterCaseSensitive: false,
+        requestMethods: ["get"],
+        resourceTypes: ["main_frame"]
+      }
+    }] : [];
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [OFFICE_RULE_ID], addRules });
+  });
+  return officeRuleUpdate;
+}
+
+if (typeof chrome !== "undefined" && chrome.declarativeNetRequest && chrome.storage) {
+  updateOfficeRedirectRule().catch((error) => console.error("Office redirect setup failed", error));
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && ["autoIntercept", "filterByExt", "extensions"].some((key) => key in changes)) {
+      updateOfficeRedirectRule().catch((error) => console.error("Office redirect update failed", error));
+    }
   });
 }
 
@@ -236,12 +298,12 @@ async function getCookiesForUrl(targetUrl, pageUrl = "") {
   return Array.from(cookieMap.values()).join("; ");
 }
 
-async function sendToIdm(payload) {
-  const { port } = await getConfig();
+async function sendToIdm(payload, { port, includeRefererCookies = true } = {}) {
+  port ??= (await getConfig()).port;
   const rawUrl = payload && payload.url ? payload.url : "";
   const cleanUrl =
     payload && payload.media_mode === "ytdlp" ? canonicalizeMediaUrl(rawUrl) : rawUrl;
-  const cookies = payload.cookies || (await getCookiesForUrl(cleanUrl, payload.referer || ""));
+  const cookies = payload.cookies || (await getCookiesForUrl(cleanUrl, includeRefererCookies ? payload.referer : ""));
   const body = {
     ...payload,
     url: cleanUrl,
@@ -552,20 +614,6 @@ if (typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.onUpdated) {
 
 // ── Automatic Download Interception ──────────────────────────────────────────
 
-function matchesExtensionFilter(url, filename, filterText) {
-  const allowed = new Set(
-    (filterText || "")
-      .toLowerCase()
-      .split(/[\s,;]+/)
-      .map((s) => s.replace(/^\./, "").trim())
-      .filter(Boolean)
-  );
-  if (allowed.size === 0) return true;
-  const candidate = (filename || url.split("?")[0] || "").toLowerCase();
-  const m = /\.([a-z0-9]{1,8})$/.exec(candidate);
-  return Boolean(m && allowed.has(m[1]));
-}
-
 if (typeof chrome !== "undefined" && chrome.downloads && chrome.downloads.onCreated) {
   chrome.downloads.onCreated.addListener(async (downloadItem) => {
     const url = downloadItem.finalUrl || downloadItem.url;
@@ -579,22 +627,35 @@ if (typeof chrome !== "undefined" && chrome.downloads && chrome.downloads.onCrea
       return;
     }
 
-    const alive = await isBridgeAlive(cfg.port);
-    if (!alive) return;
-
     try {
-      const ok = await sendToIdm({
-        url,
-        filename: downloadItem.filename || "",
-        referer: downloadItem.referrer || ""
-      });
-      if (ok) {
-        chrome.downloads.cancel(downloadItem.id, () => {
-          chrome.downloads.erase({ id: downloadItem.id });
-        });
+      await chrome.downloads.pause(downloadItem.id);
+    } catch {
+      // Chrome may already have completed a small download.
+      return;
+    }
+
+    let accepted = false;
+    try {
+      if (await isBridgeAlive(cfg.port)) {
+        accepted = await sendToIdm({
+          url,
+          filename: downloadItem.filename || "",
+          referer: downloadItem.referrer || ""
+        }, { port: cfg.port });
       }
     } catch {
-      // Fall back to browser download silently
+      // Resume the existing item if IDM is unreachable.
+    }
+
+    if (!accepted) {
+      await chrome.downloads.resume(downloadItem.id).catch(() => {});
+      return;
+    }
+    try {
+      await chrome.downloads.cancel(downloadItem.id);
+      await chrome.downloads.erase({ id: downloadItem.id });
+    } catch {
+      // The user may already have removed the item.
     }
   });
 }
@@ -604,10 +665,21 @@ if (typeof chrome !== "undefined" && chrome.downloads && chrome.downloads.onCrea
 if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
-      const cfg = await getConfig();
       if (msg.type === "ALT_BYPASS") {
         lastAltBypassMs = Date.now();
+        if (sender.tab) await bypassOfficeRedirect(sender.tab.id).catch(() => {});
         sendResponse({ ok: true });
+        return;
+      }
+
+      const cfg = await getConfig();
+      if (msg.type === "CAPTURE_DOWNLOAD_LINK") {
+        try {
+          const ok = await sendToIdm(msg.payload, { port: cfg.port, includeRefererCookies: false });
+          sendResponse({ ok });
+        } catch {
+          sendResponse({ ok: false });
+        }
         return;
       }
 

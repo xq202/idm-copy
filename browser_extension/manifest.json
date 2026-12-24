@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "IDM Copy Integration Module",
-  "version": "1.2.0",
+  "version": "1.2.4",
   "description": "Capture downloads, sniff streaming media, forward cookies, and show the floating 'Download this video' panel.",
   "permissions": [
     "contextMenus",
@@ -10,6 +10,7 @@
     "activeTab",
     "cookies",
     "webRequest",
+    "declarativeNetRequest",
     "tabs",
     "scripting"
   ],
@@ -32,7 +33,19 @@
   "background": {
     "service_worker": "background.js"
   },
+  "web_accessible_resources": [
+    {
+      "resources": ["office_handoff.html"],
+      "matches": ["<all_urls>"]
+    }
+  ],
   "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["download_links.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    },
     {
       "matches": ["<all_urls>"],
       "js": ["content.js"],

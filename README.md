@@ -73,4 +73,4 @@ Desktop **Internet Download Manager (IDM)** clone built for **Windows and Linux*
    - Floating **"Download this video"** panel above web video players with selectable resolutions (1080p / 720p / 480p / Audio MP3 & M4A).
    - Automatic sniffing of streaming `.mp4`, `.m3u8` (HLS), and `.mpd` streams on the current tab.
    - Automatic browser Cookies, Referer, and User-Agent forwarding for authenticated downloads.
-   - Auto-capture browser file downloads (with optional extension filter and **hold `Alt`** while clicking to bypass IDM).
+   - Auto-capture sends recognizable direct file links and links marked for download to IDM before the browser starts downloading. For downloads identified after a site responds, the extension pauses the browser download and cancels it when IDM accepts it. Use the optional extension filter or **hold `Alt`** while clicking to bypass IDM.

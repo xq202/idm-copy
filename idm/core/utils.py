@@ -457,20 +457,23 @@ def set_windows_autostart(enabled: bool, command: str) -> tuple[bool, str]:
         import winreg
 
         key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
-            if enabled:
+        if enabled:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
                 winreg.SetValueEx(key, "IDMCopy", 0, winreg.REG_SZ, command)
-            else:
-                try:
+        else:
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
                     winreg.DeleteValue(key, "IDMCopy")
-                except FileNotFoundError:
-                    pass
+            except FileNotFoundError:
+                pass
         return True, ""
     except OSError as exc:
         return False, str(exc)
 
 
-def set_linux_autostart(enabled: bool, command: str, icon_path: str = "") -> tuple[bool, str]:
+def set_linux_autostart(
+    enabled: bool, command: str, icon_path: str = "", *, working_dir: str = ""
+) -> tuple[bool, str]:
     """Create or remove XDG autostart .desktop entry for IDM Copy on Linux."""
     if sys.platform == "win32":
         return False, "Linux XDG autostart is only used on non-Windows systems."
@@ -481,6 +484,7 @@ def set_linux_autostart(enabled: bool, command: str, icon_path: str = "") -> tup
         desktop_file = autostart_dir / "idm-copy.desktop"
         if enabled:
             autostart_dir.mkdir(parents=True, exist_ok=True)
+            working_dir_entry = f"Path={working_dir}\n" if working_dir else ""
             content = (
                 "[Desktop Entry]\n"
                 "Type=Application\n"
@@ -488,6 +492,7 @@ def set_linux_autostart(enabled: bool, command: str, icon_path: str = "") -> tup
                 "Name=Internet Download Manager\n"
                 "Comment=Multi-threaded Download Manager\n"
                 f"Exec={command}\n"
+                f"{working_dir_entry}"
                 f"Icon={icon_path or 'idm-copy'}\n"
                 "Terminal=false\n"
                 "Categories=Network;FileTransfer;\n"
@@ -502,13 +507,48 @@ def set_linux_autostart(enabled: bool, command: str, icon_path: str = "") -> tup
         return False, str(exc)
 
 
-def set_system_autostart(enabled: bool, command: str, icon_path: str = "") -> tuple[bool, str]:
+def set_system_autostart(
+    enabled: bool, command: str, icon_path: str = "", *, working_dir: str = ""
+) -> tuple[bool, str]:
     """Configure startup autostart cleanly on Windows (Registry) or Linux (XDG .desktop)."""
     if sys.platform == "win32":
         return set_windows_autostart(enabled, command)
     if sys.platform.startswith("linux"):
-        return set_linux_autostart(enabled, command, icon_path=icon_path)
+        return set_linux_autostart(enabled, command, icon_path=icon_path, working_dir=working_dir)
     return False, f"Autostart is not supported on platform '{sys.platform}'."
+
+
+def configure_idm_autostart(enabled: bool) -> tuple[bool, str]:
+    if not enabled:
+        return set_system_autostart(False, "")
+
+    project_root = Path(__file__).resolve().parents[2]
+    executable = Path(sys.executable)
+    if getattr(sys, "frozen", False):
+        return set_system_autostart(True, f'"{executable}"')
+
+    if sys.platform == "win32":
+        pythonw = executable.with_name("pythonw.exe")
+        if not pythonw.is_file():
+            return False, f"Python GUI launcher not found: {pythonw}"
+
+        script = project_root / "run_idm.vbs"
+        if script.is_file():
+            windows_dir = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            wscript = windows_dir / "System32" / "wscript.exe"
+            command = subprocess.list2cmdline([str(wscript), str(script), str(pythonw)])
+        else:
+            command = subprocess.list2cmdline([str(pythonw), "-m", "idm"])
+        return set_system_autostart(True, command)
+
+    launcher = os.environ.get("IDM_LAUNCHER_BIN", "").strip()
+    if not (os.path.isfile(launcher) and os.access(launcher, os.X_OK)):
+        launcher = ""
+    icon = project_root / "assets" / "idm.png"
+    command = f'"{launcher}"' if launcher else f'"{executable}" -m idm'
+    return set_system_autostart(
+        True, command, icon_path=str(icon) if icon.is_file() else "", working_dir=str(project_root)
+    )
 
 
 def play_system_sound(kind: str = "complete") -> None:

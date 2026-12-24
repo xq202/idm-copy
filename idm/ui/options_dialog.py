@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from idm.core.database import Database
 from idm.core.models import AppSettings, CategoryConfig, SiteLogin
-from idm.core.utils import open_folder_select_file, set_system_autostart
+from idm.core.utils import configure_idm_autostart, open_folder_select_file
 from .i18n import tr
 from .icons import get_icon
 
@@ -127,6 +127,8 @@ class OptionsDialog(QDialog):
         self.chk_clip.setChecked(self.settings.monitor_clipboard)
         self.chk_autostart = QCheckBox(tr("opt_chk_autostart"))
         self.chk_autostart.setChecked(self.settings.start_with_windows)
+        self.chk_autostart.setEnabled(sys.platform == "win32" or sys.platform.startswith("linux"))
+        self.chk_autostart.setToolTip(tr("opt_autostart_hint"))
         self.chk_info_dlg = QCheckBox(tr("opt_chk_info_dlg"))
         self.chk_info_dlg.setChecked(self.settings.show_info_dialog)
         self.chk_prog_dlg = QCheckBox(tr("opt_chk_prog_dlg"))
@@ -446,7 +448,7 @@ class OptionsDialog(QDialog):
             combo.setCurrentIndex(idx)
 
     def _save_and_accept(self) -> None:
-        s = self.settings
+        s = replace(self.settings)
         s.monitor_clipboard = self.chk_clip.isChecked()
         s.start_with_windows = self.chk_autostart.isChecked()
         s.show_info_dialog = self.chk_info_dlg.isChecked()
@@ -484,7 +486,14 @@ class OptionsDialog(QDialog):
         s.bridge_enabled = self.chk_bridge.isChecked()
         s.bridge_port = self.bridge_port_spin.value()
 
+        if self.chk_autostart.isEnabled() and (s.start_with_windows or self.settings.start_with_windows):
+            ok, error = configure_idm_autostart(s.start_with_windows)
+            if not ok:
+                QMessageBox.warning(self, self.chk_autostart.text(), tr("opt_autostart_error").format(error=error))
+                return
+
         self.db.save_settings(s)
+        self.settings = s
 
         for cat in self._categories:
             if cat.name in self.ext_edits:
@@ -493,18 +502,5 @@ class OptionsDialog(QDialog):
             if cat.name in self.cat_dir_edits:
                 cat.save_dir = self.cat_dir_edits[cat.name].text().strip() or cat.save_dir
             self.db.save_category(cat)
-
-        if sys.platform == "win32" or sys.platform.startswith("linux"):
-            launcher = os.environ.get("IDM_LAUNCHER_BIN", "").strip()
-            if launcher and os.path.isfile(launcher) and os.access(launcher, os.X_OK):
-                cmd = f'"{launcher}"'
-            else:
-                cmd = f'"{sys.executable}" -m idm'
-            icon_p = str(Path(__file__).resolve().parent.parent.parent / "assets" / "idm.png")
-            set_system_autostart(
-                s.start_with_windows,
-                cmd,
-                icon_path=icon_p if os.path.isfile(icon_p) else "",
-            )
 
         self.accept()
