@@ -261,18 +261,23 @@ class DownloadFilterProxyModel(QSortFilterProxyModel):
         self._search_text: str = ""
         self.setSortRole(Qt.UserRole)
 
+    def _apply_filter_change(self, assign_fn) -> None:
+        if hasattr(self, "endFilterChange"):
+            self.beginFilterChange()
+            assign_fn()
+            self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
+        else:
+            assign_fn()
+            self.invalidateFilter()
+
     def set_filter_mode(self, mode: str) -> None:
         if self._filter_mode != mode:
-            self.beginFilterChange()
-            self._filter_mode = mode
-            self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
+            self._apply_filter_change(lambda: setattr(self, "_filter_mode", mode))
 
     def set_search_text(self, text: str) -> None:
         cleaned = text.strip().lower()
         if self._search_text != cleaned:
-            self.beginFilterChange()
-            self._search_text = cleaned
-            self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
+            self._apply_filter_change(lambda: setattr(self, "_search_text", cleaned))
 
     def filterAcceptsRow(self, source_row: int, source_parent: QModelIndex) -> bool:
         src = self.sourceModel()

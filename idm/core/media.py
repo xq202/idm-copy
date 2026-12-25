@@ -104,7 +104,7 @@ def get_ffmpeg_path() -> str:
 
 
 def get_deno_path() -> str:
-    """Locate deno JS runtime executable (from Scripts/.venv or PATH) for yt-dlp."""
+    """Locate deno JS runtime executable (from Scripts/.venv, frozen bundle, or PATH) for yt-dlp."""
     try:
         import deno
 
@@ -113,11 +113,18 @@ def get_deno_path() -> str:
             return exe
     except Exception:
         pass
-    scripts_dir = Path(sys.executable).resolve().parent
-    for name in ("deno.exe", "deno"):
-        cand = scripts_dir / name
-        if cand.is_file():
-            return str(cand)
+    search_dirs: list[Path] = [
+        Path(sys.executable).resolve().parent,
+        Path(sys.executable).resolve().parent / "_internal",
+    ]
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        search_dirs.insert(0, Path(meipass))
+    for d in search_dirs:
+        for name in ("deno.exe", "deno"):
+            cand = d / name
+            if cand.is_file():
+                return str(cand)
     found = shutil.which("deno")
     return found if (found and os.path.isfile(found)) else ""
 

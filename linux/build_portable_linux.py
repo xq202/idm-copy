@@ -35,7 +35,7 @@ LINUX_WHEEL_SPECS = [
     "curl-cffi>=0.10.0",
     "PySocks>=1.7.1",
     "beautifulsoup4>=4.12.0",
-    "yt-dlp>=2025.1.0",
+    "yt-dlp[default]>=2025.1.0",
     "imageio-ffmpeg>=0.5.0",
     "pycryptodome>=3.20.0",
     "deno>=2.0.0",
@@ -329,13 +329,17 @@ def download_pbs_runtime(cache_dir: Path = CACHE_DIR) -> Path:
 def download_linux_wheels(wheels_dir: Path = WHEELS_DIR) -> list[Path]:
     """Download all manylinux_2_28/manylinux2014 x86_64 wheels needed by IDM Copy."""
     wheels_dir.mkdir(parents=True, exist_ok=True)
+    stage_dir = wheels_dir.parent / f".{wheels_dir.name}.staging"
+    if stage_dir.exists():
+        shutil.rmtree(stage_dir, ignore_errors=True)
+    stage_dir.mkdir(parents=True, exist_ok=True)
     cmd = [
         sys.executable,
         "-m",
         "pip",
         "download",
         "--dest",
-        str(wheels_dir),
+        str(stage_dir),
         "--platform",
         "manylinux_2_28_x86_64",
         "--platform",
@@ -354,7 +358,17 @@ def download_linux_wheels(wheels_dir: Path = WHEELS_DIR) -> list[Path]:
         *LINUX_WHEEL_SPECS,
     ]
     print(f"[build] Ensuring Linux x86_64 wheels in {wheels_dir} ...")
-    subprocess.run(cmd, cwd=PROJECT_ROOT, check=True)
+    try:
+        subprocess.run(cmd, cwd=PROJECT_ROOT, check=True)
+        staged_wheels = sorted(stage_dir.glob("*.whl"))
+        if not staged_wheels:
+            raise RuntimeError(f"No Linux wheels found in {stage_dir}")
+        for old_whl in wheels_dir.glob("*.whl"):
+            old_whl.unlink()
+        for whl in staged_wheels:
+            shutil.move(str(whl), str(wheels_dir / whl.name))
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
     wheels = sorted(wheels_dir.glob("*.whl"))
     if not wheels:
         raise RuntimeError(f"No Linux wheels found in {wheels_dir}")
@@ -711,6 +725,12 @@ def _verify_bundle_tarfile(tf: tarfile.TarFile, root_prefix: str) -> None:
     ]
     if not ffmpeg_cands:
         raise AssertionError("Missing Linux ffmpeg binary in imageio_ffmpeg/binaries")
+
+    if f"{site_pkg}/certifi/cacert.pem" not in by_name:
+        raise AssertionError("Missing certifi/cacert.pem CA bundle")
+
+    if not any(n.startswith(f"{site_pkg}/yt_dlp_ejs/") and by_name[n].isreg() for n in by_name):
+        raise AssertionError("Missing yt_dlp_ejs JS challenge solver package")
 
     elf_exact = [
         f"{root_prefix}/runtime/bin/python3.12",

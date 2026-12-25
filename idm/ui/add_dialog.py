@@ -26,7 +26,15 @@ from PySide6.QtWidgets import (
 
 from idm.core.database import Database
 from idm.core.engine import ProbeResult, probe_url
-from idm.core.media import MediaFormat, MediaResolveResult, detect_media_mode, resolve_media
+from idm.core.media import (
+    MediaFormat,
+    MediaResolveResult,
+    detect_media_mode,
+    is_dash_url,
+    is_hls_url,
+    is_video_site_url,
+    resolve_media,
+)
 from idm.core.models import AppSettings
 from idm.core.utils import (
     extract_filename_from_headers_or_url,
@@ -200,6 +208,7 @@ class DownloadFileInfoDialog(QDialog):
         self.url_label.setReadOnly(True)
         init_probe_msg = tr("lbl_probing_media") if self._media_mode in ("hls", "ytdlp") else tr("lbl_probing")
         self.probe_status_lbl = QLabel(init_probe_msg)
+        self.probe_status_lbl.setWordWrap(True)
         info_col.addWidget(self.url_label)
         info_col.addWidget(self.probe_status_lbl)
         top_card.addLayout(info_col, 1)
@@ -351,6 +360,18 @@ class DownloadFileInfoDialog(QDialog):
                 )
                 if not m_res.error and m_res.formats:
                     self.media_resolved.emit(m_res)
+                    return
+                if is_video_site_url(self.url) or is_hls_url(self.url) or is_dash_url(self.url):
+                    err_msg = (m_res.error or "No downloadable video qualities found.").strip()
+                    if len(err_msg) > 220:
+                        err_msg = err_msg[:217] + "..."
+                    self.probe_finished.emit(
+                        ProbeResult(
+                            final_url=m_res.page_url or self.url,
+                            filename=Path(self.save_edit.text().strip() or "video.mp4").name,
+                            error=err_msg,
+                        )
+                    )
                     return
 
             res = probe_url(

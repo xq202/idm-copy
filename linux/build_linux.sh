@@ -21,6 +21,10 @@ echo "Generating app assets and validating self-test..."
 QT_QPA_PLATFORM=offscreen "$VENV_PY" -m idm --self-test
 
 rm -rf "$PROJECT_ROOT/build" "$PROJECT_ROOT/dist/idm-copy"
+EXTRA_BINS=()
+if [ -x "$PROJECT_ROOT/.venv/bin/deno" ]; then
+  EXTRA_BINS+=(--add-binary "$PROJECT_ROOT/.venv/bin/deno:.")
+fi
 "$VENV_PY" -m PyInstaller \
   --noconfirm \
   --clean \
@@ -29,10 +33,14 @@ rm -rf "$PROJECT_ROOT/build" "$PROJECT_ROOT/dist/idm-copy"
   --icon "$PROJECT_ROOT/assets/idm.png" \
   --add-data "$PROJECT_ROOT/browser_extension:browser_extension" \
   --add-data "$PROJECT_ROOT/assets:assets" \
+  "${EXTRA_BINS[@]}" \
   --collect-all curl_cffi \
   --collect-all imageio_ffmpeg \
   --collect-all deno \
-  --collect-submodules yt_dlp \
+  --collect-all yt_dlp \
+  --collect-all yt_dlp_ejs \
+  --collect-all certifi \
+  --collect-all Crypto \
   --collect-binaries PySide6 \
   "$PROJECT_ROOT/idm/__main__.py"
 

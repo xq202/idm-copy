@@ -307,3 +307,94 @@ def test_netscape_cookie_jar_conversion() -> None:
         finally:
             if os.path.exists(cookie_path):
                 os.remove(cookie_path)
+
+
+def test_doh_timeout_fallback_and_ca_bundle_env(monkeypatch, tmp_path) -> None:
+    import socket
+    import ssl
+    from types import SimpleNamespace
+    from idm.core import dns_fallback
+
+    class FakeResp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"Answer": [{"type": 1, "data": "127.0.0.1"}]}
+
+    monkeypatch.setattr(dns_fallback.requests.Session, "get", lambda *a, **kw: FakeResp())
+    monkeypatch.setattr(dns_fallback, "_OS_DNS_TIMEOUT_SEC", 0.15)
+    with dns_fallback._CACHE_LOCK:
+        dns_fallback._DOH_CACHE.clear()
+        dns_fallback._RESOLVED_IPS_CACHE.clear()
+        dns_fallback._SLOW_OS_HOSTS.clear()
+
+    dns_fallback.install_doh_fallback()
+    orig = dns_fallback._ORIG_GETADDRINFO
+    release_stall = __import__("threading").Event()
+
+    def stalling_orig(host, port, family=0, type=0, proto=0, flags=0):
+        if host == "mock-stalled-cdn.example.net":
+            release_stall.wait(2.0)
+            raise socket.gaierror(-3, "timed out")
+        return orig(host, port, family, type, proto, flags)
+
+    monkeypatch.setattr(dns_fallback, "_ORIG_GETADDRINFO", stalling_orig)
+    monkeypatch.setattr(dns_fallback, "_INSTALLED", False)
+    monkeypatch.setattr(socket, "getaddrinfo", stalling_orig)
+    dns_fallback.install_doh_fallback()
+    try:
+        ips = dns_fallback.resolve_all_ips("mock-stalled-cdn.example.net", timeout=0.5)
+        assert ips == ["127.0.0.1"]
+        res = socket.getaddrinfo("mock-stalled-cdn.example.net", 443)
+        assert res[0][4][0] == "127.0.0.1"
+    finally:
+        release_stall.set()
+
+    # ensure_ca_bundle_env sets SSL_CERT_FILE when OS default cafile is missing
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    monkeypatch.setattr(
+        ssl,
+        "get_default_verify_paths",
+        lambda: SimpleNamespace(cafile=str(tmp_path / "nonexistent-ca.pem")),
+    )
+    dns_fallback.ensure_ca_bundle_env()
+    assert os.path.isfile(os.environ["SSL_CERT_FILE"])
+    assert os.path.isfile(os.environ["REQUESTS_CA_BUNDLE"])
+
+
+def test_dialog_reports_video_resolve_error_without_html_probe(monkeypatch, temp_env) -> None:
+    from idm.core.media import MediaResolveResult
+    import idm.ui.add_dialog as add_dialog_mod
+
+    _tmp_path, db, manager = temp_env
+    app = QApplication.instance() or QApplication(["pytest-media-err"])
+
+    monkeypatch.setattr(
+        add_dialog_mod,
+        "resolve_media",
+        lambda *a, **kw: MediaResolveResult(
+            page_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            error="Simulated resolver failure",
+        ),
+    )
+
+    def fail_probe(*_a, **_kw):
+        raise AssertionError("probe_url should not be called when video site resolve_media fails")
+
+    monkeypatch.setattr(add_dialog_mod, "probe_url", fail_probe)
+
+    dlg = DownloadFileInfoDialog(
+        db,
+        manager.settings,
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    )
+    dlg.show()
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline and "Simulated resolver failure" not in dlg.probe_status_lbl.text():
+        app.processEvents()
+        time.sleep(0.02)
+    assert "Simulated resolver failure" in dlg.probe_status_lbl.text()
+    assert dlg.quality_combo.count() == 0
+    dlg.close()
